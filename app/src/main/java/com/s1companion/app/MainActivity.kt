@@ -15,7 +15,10 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.media.AudioManager
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyEvent
@@ -39,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var page: LinearLayout
     private var onHome = true
     private var speedView: TextView? = null
+    private val main = Handler(Looper.getMainLooper())
 
     private val listener = LocationListener { location ->
         val factor = if (miles) 2.237f else 3.6f
@@ -96,7 +100,10 @@ class MainActivity : Activity() {
                 Manifest.permission.ACCESS_COARSE_LOCATION), 1)
         }
         add(speedView!!)
+        val status = if (ScooterLink.connected) "Connected" else "Not connected"
+        val statusColor = if (ScooterLink.connected) Color.parseColor("#4CAF50") else Color.LTGRAY
         add(text("🔋 ${battery()}%     📍 ${distance()}  (demo)", 18f, Color.WHITE))
+        add(text(status, 14f, statusColor))
         val mode = prefs.getString("mode", "Eco")
         add(tile("🍃 $mode Mode (label only)") {
             val next = when (mode) { "Eco" -> "Normal"; "Normal" -> "Sport"; else -> "Eco" }
@@ -108,8 +115,69 @@ class MainActivity : Activity() {
             "🎵\nMusic Player" to { music() },
             "🔳\nAll Apps" to { allApps() },
             "📊\nVehicle Info" to { diagnostics() },
-            "▶️\nYouTube" to { youtube() },
+            "🔗\nConnect to Scooter" to { connect() },
             "⚙️\nSettings" to { settings() }
+        ))
+    }
+
+    private fun connect() {
+        screen("Connect to Scooter")
+        add(text(
+            "1. Turn on your phone's Personal Hotspot.\n" +
+            "2. On the scooter screen, go to Settings > Wi-Fi and " +
+            "connect it to your hotspot.\n" +
+            "3. Open Hotspot > Connected Devices on your phone and " +
+            "find the scooter's address.\n" +
+            "4. Type it below and tap Test Connection.",
+            15f, Color.LTGRAY
+        ))
+
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val hotspotOn = try { wifi.isWifiEnabled } catch (e: Exception) { false }
+        add(text(
+            if (hotspotOn) "Wi-Fi radio is on" else "Turn on your hotspot first",
+            13f, if (hotspotOn) Color.parseColor("#4CAF50") else Color.parseColor("#FF5252")
+        ))
+
+        val input = EditText(this)
+        input.hint = "Scooter IP or address"
+        input.setText(prefs.getString("scooter_address", ""))
+        input.setSingleLine()
+        add(input)
+
+        val resultText = text("Not tested yet", 14f, Color.LTGRAY)
+
+        add(tile("Test Connection") {
+            val address = input.text.toString().trim()
+            if (address.isEmpty()) {
+                toast("Type the scooter's address first")
+                return@tile
+            }
+            prefs.edit().putString("scooter_address", address).apply()
+            resultText.text = "Testing..."
+            Thread {
+                val found = Scooter.check(address)
+                main.post {
+                    if (found.reachable) {
+                        ScooterLink.connected = true
+                        ScooterLink.address = address
+                        resultText.text = "Connected: diagnostics port answered"
+                        resultText.setTextColor(Color.parseColor("#4CAF50"))
+                    } else {
+                        ScooterLink.connected = false
+                        resultText.text = "Not found. Check hotspot and address, and " +
+                            "that the scooter screen is awake."
+                        resultText.setTextColor(Color.parseColor("#FF5252"))
+                    }
+                }
+            }.start()
+        }, dp(60))
+        add(resultText)
+
+        add(text(
+            "Early feature: this only checks whether the scooter's screen " +
+            "answers. It does not yet read battery, speed or range from it.",
+            12f, Color.GRAY
         ))
     }
 
@@ -190,7 +258,7 @@ class MainActivity : Activity() {
                     Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING))
             },
             "⚙️\nSettings" to { start(Intent(Settings.ACTION_SETTINGS)) },
-            "📺\nS1Tube" to { toast("Needs scooter connection (later)") },
+            "🔗\nConnect" to { connect() },
             "⛅\nWeather" to { web("https://www.google.com/search?q=weather") },
             "•••\nMore Apps" to { web("https://play.google.com/store") }
         ))
@@ -206,11 +274,17 @@ class MainActivity : Activity() {
         grid(2, listOf(
             "${distance()}\nRange (demo)" to { number("range", 200, range()) },
             "${battery()}%\nEdit battery" to { number("battery", 100, battery()) },
-            "-- °C\nBattery Temp" to { toast("No scooter data") },
-            "-- V\nVoltage" to { toast("No scooter data") },
-            "-- A\nCurrent" to { toast("No scooter data") }
+            "-- °C\nBattery Temp" to { toast("Needs Connect to Scooter") },
+            "-- V\nVoltage" to { toast("Needs Connect to Scooter") },
+            "-- A\nCurrent" to { toast("Needs Connect to Scooter") }
         ))
-        add(text("Scooter not connected", 18f, Color.LTGRAY))
+        add(text(
+            if (ScooterLink.connected) "Scooter screen reachable" else "Scooter not connected",
+            18f, if (ScooterLink.connected) Color.parseColor("#4CAF50") else Color.LTGRAY
+        ))
+        if (!ScooterLink.connected) {
+            add(tile("Connect to Scooter") { connect() }, dp(55))
+        }
     }
 
     private fun settings() {
@@ -221,6 +295,7 @@ class MainActivity : Activity() {
             "🔔 Notifications" to { start(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) },
             "🛵 Scooter Info" to { info("Ola S1 Pro Gen 1 (2023)") },
+            "🔗 Connect to Scooter" to { connect() },
             "ℹ️ App Info" to { info("S1 Companion, early version") },
             "↺ Reset demo values" to {
                 prefs.edit().remove("battery").remove("range").apply()
@@ -372,4 +447,9 @@ class MainActivity : Activity() {
             canvas.drawRoundRect(x - 20 * u, 28 * u, x + 20 * u, 40 * u, 6 * u, 6 * u, paint)
         }
     }
+}
+
+object ScooterLink {
+    var connected: Boolean = false
+    var address: String = ""
 }
